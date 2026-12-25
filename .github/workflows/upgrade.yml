@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [upgrade, control, inplace]
+        variant: [upgrade, control, inplace, mitigations]
         run: [1, 2, 3]
         # Sabotaged on purpose: each passes only if the claim it aims at fails.
         include:

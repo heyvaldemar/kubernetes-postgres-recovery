@@ -4,8 +4,8 @@
    judge.py --table RESULT...    the measured numbers of several runs
 
 The claims are what docs/operator-upgrade-1.31.md says; measure.py only
-records. --selftest runs in the verify workflow. A run with --plant was sabotaged on purpose: it passes only if the
-claim aimed at failed.
+records. --selftest runs in the verify workflow. A run with --plant was
+sabotaged on purpose: it passes only if the claim aimed at failed.
 """
 import copy
 import json
@@ -13,8 +13,10 @@ import os
 import sys
 
 OLD = ("c-default", "c-held", "c-supervised", "c-frozen")
+MITIGATIONS = ("c-held", "c-switchover", "c-prepared")
 UP = ("upgrade", "inplace")
 ALL = ("upgrade", "inplace", "control")
+EVERY = ALL + ("mitigations",)
 PLANTS = {"restart-in-control": "control-nothing-replaced",
           "grant-public": "new-cluster-private",
           "short-smart": "old-primary-slow-to-go"}
@@ -76,18 +78,20 @@ def old_manager(r):
 
 # --- the claims ------------------------------------------------------------------
 
-@check("settled", ALL, "the clusters stopped changing before anything was read", put("settled", False))
+@check("settled", EVERY, "the clusters stopped changing before anything was read", put("settled", False))
 def _(r):
     return r["settled"] is True, "after %ss" % r["settled_after_s"]
 
 
-@check("writes-measured", ALL, "every writer wrote throughout the window", put("old", "c-default", "writer", "writes_seen", 0))
+@check("writes-measured", EVERY, "every writer wrote throughout the window",
+       put("old", "c-held", "writer", "writes_seen", 0))
 def _(r):
-    seen = {n: r["old"][n]["writer"]["writes_seen"] for n in OLD}
+    seen = {n: d["writer"]["writes_seen"] for n, d in r["old"].items()}
     return all(v > 100 for v in seen.values()), str(seen)
 
 
-@check("operator-upgraded", UP, "the operator went from FROM to TO", put("operator_image_after", "x:0"))
+@check("operator-upgraded", UP + ("mitigations",), "the operator went from FROM to TO",
+       put("operator_image_after", "x:0"))
 def _(r):
     v = r["versions"]
     before, after = r["operator_image_before"], r["operator_image_after"]
@@ -157,7 +161,7 @@ def _(r):
 
 
 def kept_managers(r):
-    return sorted({str(p["manager"]) for n in OLD for p in pods_after(r, n, "kept")})
+    return sorted({str(p["manager"]) for n in r["old"] for p in pods_after(r, n, "kept")})
 
 
 def set_kept_manager(value):
@@ -284,6 +288,44 @@ def _(r):
     return (got["before"], got["after_apply"], got["after_replace"]) == (180, 180, 0), str(got)
 
 
+@check("mitigations-all-replaced", ("mitigations",),
+       "with any of the three settings the upgrade still replaces every instance", keep_one("c-switchover"))
+def _(r):
+    got = {n: replaced(r, n) for n in MITIGATIONS}
+    return all(v == (3, 3) for v in got.values()), str(got)
+
+
+@check("held-restart-slow", ("mitigations",), "with a session held, the default stops new-connection writes for over 150 s",
+       put("old", "c-held", "writer", "longest_gap_s", 20.0))
+def _(r):
+    got = r["old"]["c-held"]["writer"]["longest_gap_s"]
+    return got >= 150, "%ss" % got
+
+
+@check("switchover-avoids-wait", ("mitigations",), "primaryUpdateMethod: switchover keeps that stop under a minute",
+       put("old", "c-switchover", "writer", "longest_gap_s", 190.0))
+def _(r):
+    d = r["old"]["c-switchover"]
+    got, moved = d["writer"]["longest_gap_s"], d["before"]["primary"] != d["after"]["primary"]
+    return got < 60 and moved, "%ss, primary moved: %s" % (got, moved)
+
+
+@check("smart-zero-avoids-wait", ("mitigations",),
+       "smartShutdownTimeout: 0, set before the upgrade, keeps that stop under a minute",
+       put("old", "c-prepared", "writer", "longest_gap_s", 190.0))
+def _(r):
+    d = r["old"]["c-prepared"]
+    got, stored = d["writer"]["longest_gap_s"], d["before"]["smart_shutdown"]
+    return got < 60 and stored == 0, "%ss, smartShutdownTimeout %s" % (got, stored)
+
+
+@check("smart-zero-patch-restarts-nothing", ("mitigations",),
+       "setting smartShutdownTimeout replaces no instance by itself", put("prepared_patch_replaced", 1))
+def _(r):
+    got = r["prepared_patch_replaced"]
+    return got == 0, "%s replaced" % got
+
+
 # --- judging ---------------------------------------------------------------------
 
 def evaluate(c, r):
@@ -327,7 +369,9 @@ def judge(path):
 
 def measured(r):
     out = []
-    for n in OLD:
+    for n in OLD + ("c-switchover", "c-prepared"):
+        if n not in r["old"]:
+            continue
         d = r["old"][n]
         out.append(("%s: instances replaced" % n, "%d/%d" % replaced(r, n)))
         out.append(("%s: primary afterwards" % n, "same" if d["before"]["primary"] == d["after"]["primary"] else "moved"))
@@ -341,6 +385,8 @@ def measured(r):
     out.append(("instance manager where no instance was replaced", ", ".join(kept_managers(r)) or "-"))
     refused = r["old"]["c-held"]["writer"].get("first_error") or ""
     out.append(("c-held: first refused new connection says", refused[max(refused.find("FATAL"), 0):][:80].strip() or "-"))
+    if "new_cluster" not in r:  # the mitigations runs make nothing afterwards
+        return out
     yes = lambda v: "yes" if v else "no"  # noqa: E731
     out.append(("role with no grant can connect: databases that existed", yes(all(
         all(r["old"][n]["privileges_after"]["privileges"].values()) for n in OLD))))
@@ -385,11 +431,11 @@ def good(variant):
     closed = {"app": False, "postgres": False, "template1": False}
     yes = {"ok": True, "message": ""}
     old = {}
-    for name in OLD:
+    for name in MITIGATIONS if variant == "mitigations" else OLD:
         pods = ["%s-%d" % (name, i) for i in (1, 2, 3)]
         gone = []
         if up:
-            gone = {"c-default": pods, "c-held": pods, "c-supervised": pods[1:], "c-frozen": []}[name]
+            gone = {"c-supervised": pods[1:], "c-frozen": []}.get(name, pods)
         old[name] = {
             "before": {"primary": pods[0], "pods": {p: dict(old_pod) for p in pods}},
             "after": {"primary": pods[0], "smart_shutdown": 180,
@@ -403,9 +449,14 @@ def good(variant):
             "privileges_before": {"privileges": dict(open_db), "connect_app": dict(yes)},
             "privileges_after": {"privileges": dict(open_db), "connect_app": dict(yes)},
         }
+    if variant == "mitigations":
+        old["c-held"]["writer"]["longest_gap_s"] = 196.0
+        old["c-switchover"]["after"]["primary"] = "c-switchover-2"
+        old["c-prepared"]["before"]["smart_shutdown"] = 0
     refused = {"ok": False, "message": 'FATAL: permission denied for database "app"'}
     return {
         "variant": variant, "versions": v, "settled": True, "settled_after_s": 300.0,
+        "prepared_patch_replaced": 0,
         "operator_image_before": "ghcr.io/x:1.30.2@sha256:a",
         "operator_image_after": "ghcr.io/x:1.31.0@sha256:b" if up else "ghcr.io/x:1.30.2@sha256:a",
         "old": old,

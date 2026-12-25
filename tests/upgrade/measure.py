@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""measure.py --variant upgrade|control|inplace [--plant NAME] --out FILE
+"""measure.py --variant upgrade|control|inplace|mitigations [--plant NAME] --out FILE
 
 Builds clusters on CloudNativePG FROM (versions.env), upgrades the operator to
 TO, and records what happened to the clusters that were already there and to
@@ -18,6 +18,13 @@ Four clusters exist before the upgrade, each the repository's database
   c-held        as declared, with one client that holds a session open
   c-supervised  primaryUpdateStrategy: supervised
   c-frozen      annotated cnpg.io/reconcilePodSpec: disabled
+
+The variant "mitigations" upgrades three others, each with a session held,
+and stops after them:
+
+  c-held        as above, what the other two are compared with
+  c-switchover  primaryUpdateMethod: switchover
+  c-prepared    patched to smartShutdownTimeout: 0 before the upgrade
 
 Needs a kind cluster where `SKIP_CNPG=1 scripts/install.sh` ran, kubectl, helm
 and python3 with PyYAML. Destructive to the database namespace.
@@ -43,6 +50,10 @@ NS = "database"
 CHARTS = "https://cloudnative-pg.github.io/charts"
 OPERATOR = "cnpg-cloudnative-pg"
 OLD = ["c-default", "c-held", "c-supervised", "c-frozen"]
+# The variant "mitigations": the cluster with a held session, and two ways of
+# not waiting for that session.
+MITIGATIONS = ["c-held", "c-switchover", "c-prepared"]
+HELD = {"c-held", "c-switchover", "c-prepared"}
 INPLACE_KEY = "config.data.ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES=true"
 DATABASES = ("app", "postgres", "template1")
 INSTANCES = 3
@@ -135,6 +146,8 @@ def manifest(name):
     doc["metadata"]["name"] = name
     if name == "c-supervised":
         doc["spec"]["primaryUpdateStrategy"] = "supervised"
+    if name == "c-switchover":
+        doc["spec"]["primaryUpdateMethod"] = "switchover"
     if name == "c-frozen":
         doc["metadata"].setdefault("annotations", {})["cnpg.io/reconcilePodSpec"] = "disabled"
     return doc
@@ -523,11 +536,12 @@ def apply_then_replace(cluster):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", choices=("upgrade", "control", "inplace"), required=True)
+    ap.add_argument("--variant", choices=("upgrade", "control", "inplace", "mitigations"), required=True)
     ap.add_argument("--plant", default="", choices=("", "restart-in-control", "grant-public", "short-smart"))
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     inplace = args.variant == "inplace"
+    olds = MITIGATIONS if args.variant == "mitigations" else OLD
     password = secrets.token_urlsafe(24)
     image = declared_cluster()["spec"]["imageName"]
     res = {"variant": args.variant, "plant": args.plant, "versions": V, "postgres_image": image}
@@ -540,23 +554,30 @@ def main():
     operator(V["FROM_CHART"], V["FROM_IMAGE"], inplace)
     plugin()
     apply(next(d for d in yaml.safe_load_all(open(os.path.join(ROOT, "manifests/database/objectstore.yaml"))) if d))
-    for name in OLD:
+    for name in olds:
         apply(manifest(name))
-    for name in OLD:
+    for name in olds:
         wait_ready(name)
         log("%s is ready" % name)
     res["operator_image_before"] = operator_image()
 
     log("outsider role, privileges and a first backup")
     res["old"] = {}
-    for name in OLD:
+    if args.variant == "mitigations":
+        # Set before the upgrade; does setting it replace anything by itself?
+        uids = {n: p["uid"] for n, p in pods().items() if p["cluster"] == "c-prepared"}
+        kubectl("-n", NS, "patch", "cluster", "c-prepared", "--type=merge", "-p", '{"spec":{"smartShutdownTimeout":0}}')
+        time.sleep(90)
+        now = {n: p["uid"] for n, p in pods().items() if p["cluster"] == "c-prepared"}
+        res["prepared_patch_replaced"] = sum(1 for n, u in uids.items() if now.get(n) != u)
+    for name in olds:
         make_outsider(name, password)
         res["old"][name] = {"before": snapshot(name), "privileges_before": privilege_report(name, password)}
     if args.variant == "upgrade":
         backup("c-default-before", "c-default")
 
-    for name in OLD:
-        start_clients(("writer", "holder") if name == "c-held" else ("writer",), name, image)
+    for name in olds:
+        start_clients(("writer", "holder") if name in HELD else ("writer",), name, image)
     time.sleep(30)
 
     watcher = Watcher()
@@ -578,15 +599,15 @@ def main():
     res["operator_upgraded_after_s"] = round(time.time() - t0, 1)
     res["operator_image_after"] = operator_image()
 
-    res["settled_after_s"], res["settled"] = settle(watcher, OLD, t0)
+    res["settled_after_s"], res["settled"] = settle(watcher, olds, t0)
     t_end = time.time()
     log("clusters settled after %ss (%s)" % (res["settled_after_s"], res["settled"]))
-    for name in OLD:
+    for name in olds:
         d = res["old"][name]
         d["after"] = snapshot(name)
         d.update(recreated(watcher, d["before"], d["after"], t0))
         d["writer"] = writer_stats(name, t0 - 5, t_end)
-        if name == "c-held":
+        if name in HELD:
             d["holder"] = holder_stats(name, t0 - 5, t_end)
         d["privileges_after"] = privilege_report(name, password)
         with watcher.lock:
@@ -594,6 +615,10 @@ def main():
         log("%s: %d of %d Pods replaced, longest write gap %ss" % (
             name, len(d["recreated"]), len(d["before"]["pods"]), d["writer"]["longest_gap_s"]))
     save()
+    if args.variant == "mitigations":
+        watcher.done.set()
+        log("recorded")
+        return
 
     log("a database declared on an old cluster, and a cluster made now")
     res["new_database"] = new_database("c-default")
