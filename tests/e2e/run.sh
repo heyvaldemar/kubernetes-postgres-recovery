@@ -188,6 +188,88 @@ else
 fi
 k delete pod s3-rights --wait=false >/dev/null 2>&1
 
+# The store has other doors than S3: its master, its filer and its volume
+# server answer whoever reaches them, with no key at all. Only the S3 port is
+# to be reachable, and only from the database's namespace and the plugin
+# (manifests/object-store/networkpolicy.yaml). Tried from a Pod in that
+# namespace and from one outside it, neither holding a key; the S3 port
+# answering the first is the control that the probe itself works.
+STORE_IP="$(kubectl -n object-store get pod -l app.kubernetes.io/name=seaweedfs -o jsonpath='{.items[0].status.podIP}')"
+# doors <namespace>: what a Pod there reaches, one line per door.
+doors() {
+  local phase=""
+  kubectl -n "$1" apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: store-doors
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 26
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: $SIDECAR
+      command: [/venv/bin/python3, -c]
+      args:
+        - |
+          import json, socket, time, urllib.request
+          time.sleep(10)  # a new Pod's address takes a moment to reach the policy
+          name, address = "seaweedfs.object-store.svc", "$STORE_IP"
+          for door, host, port in (("s3", name, 8333), ("master", name, 9333), ("master-grpc", name, 19333),
+                                   ("filer", name, 8888), ("filer-grpc", name, 18888),
+                                   ("volume", address, 8080), ("volume-grpc", address, 18080)):
+              try:
+                  socket.create_connection((host, port), 3).close()
+                  print("open", door)
+              except OSError:
+                  print("closed", door)
+          def filer(method, path, body=None):
+              request = urllib.request.Request("http://%s:8888/buckets/backups/%s" % (name, path), data=body,
+                  method=method, headers={"Accept": "application/json", "Content-Type": "application/octet-stream"})
+              with urllib.request.urlopen(request, timeout=5) as answer:
+                  return answer.read()
+          try:
+              print("no key: listed", *[e["FullPath"] for e in json.loads(filer("GET", "pg/")).get("Entries") or []])
+              filer("PUT", "doors/probe", b"written")
+              print("no key: read back", filer("GET", "doors/probe").decode())
+              filer("DELETE", "doors?recursive=true")
+              print("no key: deleted")
+          except OSError:
+              print("no key: no answer from the filer")
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+EOF
+  for _ in $(seq 1 90); do
+    phase="$(kubectl -n "$1" get pod store-doors -o jsonpath='{.status.phase}')"
+    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break
+    sleep 2
+  done
+  kubectl -n "$1" logs store-doors 2>&1
+  kubectl -n "$1" delete pod store-doors --wait=false >/dev/null 2>&1
+}
+closed="closed master closed master-grpc closed filer closed filer-grpc closed volume closed volume-grpc no key: no answer from the filer"
+inside="$(doors "$NS" | tr '\n' ' ')"
+outside="$(doors default | tr '\n' ' ')"
+if [ "${inside% }" = "open s3 $closed" ]; then
+  pass "with no key, a Pod in the database's namespace reaches the store's S3 port and no other door"
+else
+  fail "from the database's namespace, with no key, expected the S3 port alone, got: $inside"
+fi
+if [ "${outside% }" = "closed s3 $closed" ]; then
+  pass "a Pod in another namespace reaches no door of the store"
+else
+  fail "from another namespace expected every door closed, got: $outside"
+fi
+
 # --- 3 -------------------------------------------------------------------------
 step "3. point in time"
 P="$(primary)"
