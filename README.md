@@ -74,6 +74,8 @@ Measured [apart from the drill](docs/operator-upgrade-1.31.md), on clusters made
 - One session held open turns a stop of about 16 seconds in new-connection writes into one of about 197: clusters made on 1.30 keep `smartShutdownTimeout: 180`. A switchover, or setting it to 0 beforehand, avoids the wait.
 - Databases that existed stay open to `PUBLIC`; only what 1.31 creates is closed.
 
+[With 1.30 and 1.31 side by side](docs/cloudnative-pg-1.30-beside-1.31.md): a hung instance manager left the 1.30 cluster without a new primary for the 180 seconds watched, and 1.31 had one within a minute; a restore on 1.31 has no Job left to wait for.
+
 ## How it works
 
 ```mermaid
