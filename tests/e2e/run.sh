@@ -4,8 +4,9 @@
 #   0. the operator refuses a malformed restore at apply (tests/e2e/plants),
 #      and admits the well-formed control
 #   1. the cluster: three instances, and a standby confirming every commit
-#   2. backups: WAL archiving works, a base backup is in the bucket, and the
-#      database's S3 key cannot create a bucket
+#   2. backups: WAL archiving works, a base backup is in the bucket, the
+#      database's S3 key cannot create a bucket, and with no key a Pod finds
+#      no way into the store beside its S3 port
 #   3. point in time: rows, a target time, a row after it, then DROP TABLE.
 #      A cluster restored from the bucket to the target has every row before
 #      it, none after, and the table
