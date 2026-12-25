@@ -14,15 +14,19 @@ say "cert-manager $CERT_MANAGER_CHART"
 helm upgrade --install cert-manager cert-manager --repo https://charts.jetstack.io --version "$CERT_MANAGER_CHART" \
   --namespace cert-manager --create-namespace --wait --timeout 10m -f "$ROOT/values/cert-manager.yaml"
 
-say "CloudNativePG, chart $CNPG_CHART"
-helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_CHART" \
-  --namespace cnpg-system --create-namespace --wait --timeout 10m -f "$ROOT/values/cloudnative-pg.yaml"
+# tests/upgrade/ installs the operator and the plugin itself, at the versions it
+# measures, and takes the rest from here.
+if [ -z "${SKIP_CNPG:-}" ]; then
+  say "CloudNativePG, chart $CNPG_CHART"
+  helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_CHART" \
+    --namespace cnpg-system --create-namespace --wait --timeout 10m -f "$ROOT/values/cloudnative-pg.yaml"
 
-# The plugin goes in the operator's namespace; the operator finds it there.
-say "Barman Cloud plugin, chart $BARMAN_PLUGIN_CHART"
-helm upgrade --install plugin-barman-cloud plugin-barman-cloud --repo https://cloudnative-pg.github.io/charts \
-  --version "$BARMAN_PLUGIN_CHART" --namespace cnpg-system --wait --timeout 10m -f "$ROOT/values/plugin-barman-cloud.yaml"
-kubectl -n cnpg-system rollout status deployment/plugin-barman-cloud --timeout=300s
+  # The plugin goes in the operator's namespace; the operator finds it there.
+  say "Barman Cloud plugin, chart $BARMAN_PLUGIN_CHART"
+  helm upgrade --install plugin-barman-cloud plugin-barman-cloud --repo https://cloudnative-pg.github.io/charts \
+    --version "$BARMAN_PLUGIN_CHART" --namespace cnpg-system --wait --timeout 10m -f "$ROOT/values/plugin-barman-cloud.yaml"
+  kubectl -n cnpg-system rollout status deployment/plugin-barman-cloud --timeout=300s
+fi
 
 kubectl apply -f "$ROOT/manifests/namespaces.yaml" >/dev/null
 
