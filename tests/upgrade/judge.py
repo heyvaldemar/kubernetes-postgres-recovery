@@ -398,7 +398,7 @@ def measured(r):
             out.append(("%s: longest stop in the held session's writes, s" % n, d["holder"]["longest_gap_s"]))
             # The client retries every second afterwards, and each failure is logged.
             cut = d["holder"]["lost_after_s"]
-            out.append(("%s: held session first cut after, s" % n, cut[0] if cut else "never"))
+            out.append(("%s: held session first cut, s from 5 s before the upgrade" % n, cut[0] if cut else "never"))
     out.append(("clusters settled after, s", r["settled_after_s"]))
     out.append(("instance manager where no instance was replaced", ", ".join(kept_managers(r)) or "-"))
     refused = r["old"]["c-held"]["writer"].get("first_error") or ""

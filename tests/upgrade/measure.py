@@ -451,7 +451,8 @@ def recreated(watcher, before, after, t0):
 # --- the experiments -------------------------------------------------------------
 
 def delete_primary(watcher, cluster):
-    """A graceful delete of the primary, the way a node drain removes it."""
+    """A graceful delete of the primary's Pod. Not a node drain: there the
+    operator may move the primary first."""
     pod = primary(cluster)
     uid = pods()[pod]["uid"]
     time.sleep(5)

@@ -65,6 +65,14 @@ The restore times are the floor of a restore, not a figure for a large database:
 
 The trade behind the first row is write latency: a commit waits for one standby's confirmation, and with `dataDurability: required` it waits rather than proceed when no standby can confirm. That is a choice a team makes knowingly; [ADR 2](docs/decisions/0002-synchronous-standby-required.md) explains it.
 
+## Upgrading the operator, 1.30 to 1.31
+
+Measured [apart from the drill](docs/operator-upgrade-1.31.md), on clusters made before the upgrade:
+
+- Upgrading the operator replaces every instance of a cluster with default settings, unasked.
+- One session held open turns a stop of about 16 seconds in new-connection writes into one of about 197: clusters made on 1.30 keep `smartShutdownTimeout: 180`. A switchover, or setting it to 0 beforehand, avoids the wait.
+- Databases that existed stay open to `PUBLIC`; only what 1.31 creates is closed.
+
 ## How it works
 
 ```mermaid
@@ -104,7 +112,7 @@ Nothing in a cloud. On a provider, the bill is three instances and their volumes
 
 ## What it does not do
 
-The [threat model](docs/threat-model.md) lists every threat with its control and check, and what is not covered: the three instances share one kind node, so there is no zone to lose; the bucket lives in the same cluster and its keys can delete, where a real setup puts it in another account with object lock; there is no alert on a failed archive yet, only the daily drill; major version upgrades are not exercised.
+The [threat model](docs/threat-model.md) lists every threat with its control and check, and what is not covered: the three instances share one kind node, so there is no zone to lose; the bucket lives in the same cluster and its keys can delete, where a real setup puts it in another account with object lock; there is no alert on a failed archive yet, only the daily drill; major version upgrades are not exercised, and an operator upgrade is [measured apart](docs/operator-upgrade-1.31.md), not part of the drill.
 
 ## Repository
 
@@ -114,6 +122,7 @@ values/               chart values: every image by digest
 scripts/              install, validate, CRD schemas, pinned tools
 manifests/            namespaces, the bucket, the database, restore templates
 tests/e2e/run.sh      the drill
+tests/upgrade/        what an operator upgrade does to clusters that exist
 tests/static/         planted violations for every static check
 docs/                 decisions, runbooks, threat model
 ```
