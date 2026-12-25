@@ -156,7 +156,45 @@ def _(r):
     return got == [r["versions"]["TO_VERSION"]], str(got)
 
 
-@check("old-privileges-unchanged", ALL, "databases that existed keep CONNECT for a role with no grant",
+def kept_managers(r):
+    return sorted({str(p["manager"]) for n in OLD for p in pods_after(r, n, "kept")})
+
+
+def set_kept_manager(value):
+    def f(r):
+        pods_after(r, "c-frozen", "kept")[0]["manager"] = value
+    return f
+
+
+@check("kept-pods-keep-manager", ("upgrade",), "instances the upgrade did not replace keep the old instance manager",
+       set_kept_manager("1.31.0"))
+def _(r):
+    return kept_managers(r) == [r["versions"]["FROM_VERSION"]], str(kept_managers(r))
+
+
+@check("kept-pods-updated-in-place", ("inplace",),
+       "with in-place updates, instances that are not replaced get the new instance manager", set_kept_manager("1.30.2"))
+def _(r):
+    return kept_managers(r) == [r["versions"]["TO_VERSION"]], str(kept_managers(r))
+
+
+@check("held-back-database-open", ("upgrade",),
+       "on a cluster held back (supervised, frozen) a Database declared after the upgrade is still open to PUBLIC",
+       put("held_back_database", "c-frozen", False))
+def _(r):
+    got = r["held_back_database"]
+    return all(got.values()) and len(got) == 2, "outsider CONNECT: %s" % got
+
+
+@check("inplace-held-back-database-private", ("inplace",),
+       "with in-place updates, the same Database on a held-back cluster is closed to PUBLIC",
+       put("held_back_database", "c-frozen", True))
+def _(r):
+    got = r["held_back_database"]
+    return not any(got.values()) and len(got) == 2, "outsider CONNECT: %s" % got
+
+
+@check("old-privileges-unchanged", ALL,"databases that existed keep CONNECT for a role with no grant",
        put("old", "c-default", "privileges_after", "privileges", "app", False))
 def _(r):
     bad = []
@@ -300,6 +338,18 @@ def measured(r):
             cut = d["holder"]["lost_after_s"]
             out.append(("%s: held session first cut after, s" % n, cut[0] if cut else "never"))
     out.append(("clusters settled after, s", r["settled_after_s"]))
+    out.append(("instance manager where no instance was replaced", ", ".join(kept_managers(r)) or "-"))
+    refused = r["old"]["c-held"]["writer"].get("first_error") or ""
+    out.append(("c-held: first refused new connection says", refused[max(refused.find("FATAL"), 0):][:80].strip() or "-"))
+    yes = lambda v: "yes" if v else "no"  # noqa: E731
+    out.append(("role with no grant can connect: databases that existed", yes(all(
+        all(r["old"][n]["privileges_after"]["privileges"].values()) for n in OLD))))
+    out.append(("role with no grant can connect: app of a cluster made after", yes(r["new_cluster"]["connect_app"]["ok"])))
+    out.append(("role with no grant can connect: Database declared after, cluster replaced", yes(r["new_database"]["reports"])))
+    for n, v in sorted(r.get("held_back_database", {}).items()):
+        out.append(("role with no grant can connect: Database declared after, %s" % n, yes(v)))
+    out.append(("smartShutdownTimeout: old clusters / new cluster", "%s / %s" % (
+        r["old"]["c-default"]["after"]["smart_shutdown"], r["new_cluster"]["snapshot"]["smart_shutdown"])))
     for n, d in sorted(r.get("delete_primary", {}).items()):
         out.append(("delete %s primary: Pod gone after, s" % n, d["pod_gone_after_s"]))
         out.append(("delete %s primary: stop in new-connection writes, s" % n, d["writer"]["longest_gap_s"]))
@@ -344,7 +394,9 @@ def good(variant):
             "before": {"primary": pods[0], "pods": {p: dict(old_pod) for p in pods}},
             "after": {"primary": pods[0], "smart_shutdown": 180,
                       "phase": "Waiting for user action" if up and name == "c-supervised" else "Cluster in healthy state",
-                      "pods": {p: dict(new_pod if p in gone else old_pod) for p in pods}},
+                      "pods": {p: dict(new_pod if p in gone else
+                                       dict(old_pod, manager="1.31.0") if variant == "inplace" else old_pod)
+                               for p in pods}},
             "recreated": list(gone),
             "kept": [p for p in pods if p not in gone],
             "writer": {"writes_seen": 900, "longest_gap_s": 0.4},
@@ -358,6 +410,7 @@ def good(variant):
         "operator_image_after": "ghcr.io/x:1.31.0@sha256:b" if up else "ghcr.io/x:1.30.2@sha256:a",
         "old": old,
         "new_database": {"reports": not up},
+        "held_back_database": {"c-supervised": variant != "inplace", "c-frozen": variant != "inplace"},
         "new_cluster": {"privileges": dict(closed if up else open_db), "connect_app": dict(refused if up else yes),
                         "connect_app_after_grant": dict(yes), "snapshot": {"smart_shutdown": 0 if up else 180}},
         "restore": {"privileges": dict(open_db), "connect_app": dict(yes)},

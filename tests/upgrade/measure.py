@@ -495,12 +495,13 @@ def backup(name, cluster):
     raise RuntimeError("backup %s of %s did not complete" % (name, cluster))
 
 
-def new_database(cluster):
-    """A database declared after the operator changed, in a cluster made before."""
+def new_database(cluster, resource="reports"):
+    """A database declared after the operator changed, in a cluster made before.
+    It is the primary's instance manager that creates it, whatever its version."""
     apply({"apiVersion": "postgresql.cnpg.io/v1", "kind": "Database",
-           "metadata": {"name": "reports", "namespace": NS},
+           "metadata": {"name": resource, "namespace": NS},
            "spec": {"name": "reports", "owner": "app", "cluster": {"name": cluster}}})
-    kubectl("-n", NS, "wait", "--for=jsonpath={.status.applied}=true", "database.postgresql.cnpg.io/reports",
+    kubectl("-n", NS, "wait", "--for=jsonpath={.status.applied}=true", "database.postgresql.cnpg.io/" + resource,
             "--timeout=300s")
     return privileges(cluster, ("reports",))
 
@@ -596,6 +597,8 @@ def main():
 
     log("a database declared on an old cluster, and a cluster made now")
     res["new_database"] = new_database("c-default")
+    res["held_back_database"] = {name: new_database(name, "reports-" + name)["reports"]
+                                 for name in ("c-supervised", "c-frozen")}
     apply(manifest("c-new"))
     wait_ready("c-new")
     make_outsider("c-new", password)
