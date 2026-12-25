@@ -236,13 +236,17 @@ def _(r):
 
 
 @check("new-cluster-builtin-pooler", "access",
-       "on a new cluster the built-in Pooler lets the app through and refuses a role with no grant",
+       "on a new cluster the built-in Pooler lets the app through and never a role with no grant, "
+       "whose refusal by the server is in the Pooler's log",
        put("new", "outsider_builtin", "ok", True))
 def _(r):
     n = r["new"]
-    ok = (n["app_builtin"]["ok"] and not n["outsider_builtin"]["ok"]
-          and "permission denied" in n["outsider_builtin"]["message"] and n["builtin_role_may_connect_postgres"])
-    return ok, "app %s; outsider %s" % (n["app_builtin"]["ok"], n["outsider_builtin"]["message"][-90:])
+    first = n["outsider_first_attempt"]
+    ok = (n["app_builtin"]["ok"] and not n["outsider_builtin"]["ok"] and not first["ok"]
+          and not n["outsider_direct"]["ok"] and "permission denied" in n["outsider_direct"]["message"]
+          and n["outsider_log_refusals"] > 0 and n["builtin_role_may_connect_postgres"])
+    return ok, "app %s; refusals in the log %d; the first attempt ended after %s s: %s" % (
+        n["app_builtin"]["ok"], n["outsider_log_refusals"], first["seconds"], first["message"][-110:])
 
 
 @check("own-pooler-needs-grant", "access",
@@ -351,6 +355,9 @@ def measured(r):
             out.append(("%s: ready after, s" % leg, v["ready_s"] or "not ready"))
             out.append(("%s: Jobs" % leg, ", ".join(sorted(v["jobs"])) or "none"))
             out.append(("%s: Pods" % leg, ", ".join(sorted(v["pods"]))))
+            one = v["pods"].get("r-%s-1" % leg)
+            out.append(("%s: init containers of the instance Pod, Pod by Pod" % leg, " then ".join(
+                "+".join(i) for i in one["init_by_pod"]) if one else "no instance Pod"))
             out.append(("%s: waiter" % leg, "completed" if v["waiter"]["completed"] else
                         "saw the Job, never completed" if v["waiter"]["created"] else "never saw a Job"))
             out.append(("%s: phases" % leg, " / ".join(p for _, p in v["phases"])))
@@ -366,6 +373,9 @@ def measured(r):
                     sum(len(p["containers"]) for p in pods.values()))))
         for k, v in r["new"].items():
             out.append(("new cluster: %s" % k, v["ok"] if isinstance(v, dict) else v))
+        first = r["new"]["outsider_first_attempt"]
+        out.append(("new cluster: a refused role's first attempt through the built-in Pooler, s", first["seconds"]))
+        out.append(("new cluster: what that attempt was told", first["message"][-110:]))
     else:
         out.append(("source roles with a password", len(r["source_roles_with_a_password"])))
         for where, v in sorted(r["logs"].items()):
@@ -444,7 +454,10 @@ def good(scenario, version):
         for when in ("before", "after"):
             r[when] = {"tokens": tokens(when == "after"), "backups": copy.deepcopy(backups),
                        "poolers": copy.deepcopy(through)}
-        r["new"] = {"app_builtin": dict(ok), "outsider_builtin": dict(no), "app_own_auth": dict(no),
+        late = {"ok": False, "message": "timeout expired"}
+        r["new"] = {"app_builtin": dict(ok), "outsider_builtin": dict(late), "app_own_auth": dict(no),
+                    "outsider_direct": dict(no), "outsider_first_attempt": dict(late, seconds=120.0),
+                    "outsider_log_refusals": 3,
                     "app_own_auth_after_grant": dict(ok), "own_auth_log_refusals": 2,
                     "builtin_role_may_connect_postgres": True, "own_role_may_connect_postgres": False}
     else:

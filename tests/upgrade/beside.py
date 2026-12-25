@@ -105,16 +105,17 @@ def secret_value(name, key):
     return base64.b64decode(json.loads(out)["data"][key]).decode()
 
 
-def login(cluster, host, user, db, password, tries=1):
+def login(cluster, host, user, db, password, tries=1, patience=10):
     """A real connection made from the cluster's primary Pod, password on stdin."""
     script = ('IFS= read -r PGPASSWORD; export PGPASSWORD; '
-              'psql "host=$1 user=$2 dbname=$3 connect_timeout=10" -qtAc "select 1" 2>&1')
+              'psql "host=$1 user=$2 dbname=$3 connect_timeout=$4" -qtAc "select 1" 2>&1')
     message = ""
     for n in range(tries):
         if n:
             time.sleep(5)
         r = M.run(["kubectl", "-n", NS, "exec", "-i", M.primary(cluster), "-c", "postgres", "--",
-                   "bash", "-c", script, "bash", host, user, db], stdin=password + "\n", check=False, quiet=True)
+                   "bash", "-c", script, "bash", host, user, db, str(patience)],
+                  stdin=password + "\n", check=False, quiet=True)
         text = r.stdout.strip()
         if r.returncode == 0 and text == "1":
             return {"ok": True, "message": ""}
@@ -283,6 +284,20 @@ class JobWaiter(threading.Thread):
             self.seen["completed"] = self.wait("condition=complete")
 
 
+def note_pod(pods, p):
+    """Adds one sighting of a Pod. A Pod made again under the same name is
+    another Pod with another list of init containers, so each is kept."""
+    seen = pods.setdefault(p["metadata"]["name"], {"uids": [], "init_by_pod": [], "init_containers": [],
+                                                   "containers": [], "restarts": 0})
+    inits = [c["name"] for c in p["spec"].get("initContainers", [])]
+    if p["metadata"]["uid"] not in seen["uids"]:
+        seen["uids"].append(p["metadata"]["uid"])
+        seen["init_by_pod"].append(inits)
+    seen["init_containers"] += [c for c in inits if c not in seen["init_containers"]]
+    seen["containers"] = [c["name"] for c in p["spec"]["containers"]]
+    seen["restarts"] = max(restart_count(p), seen["restarts"])
+
+
 def watch_restore(name, doc, window):
     """Applies a cluster that restores, and keeps every Job, Pod and phase it
     shows until it is Ready or the window ends."""
@@ -297,12 +312,7 @@ def watch_restore(name, doc, window):
             st = j.get("status", {})
             jobs[j["metadata"]["name"]] = {"succeeded": st.get("succeeded", 0), "failed": st.get("failed", 0)}
         for p in M.kjson("-n", NS, "get", "pods", "-l", selector)["items"]:
-            old = pods.get(p["metadata"]["name"], {})
-            pods[p["metadata"]["name"]] = {
-                "init_containers": [c["name"] for c in p["spec"].get("initContainers", [])],
-                "containers": [c["name"] for c in p["spec"]["containers"]],
-                "restarts": max(restart_count(p), old.get("restarts", 0)),
-            }
+            note_pod(pods, p)
         phase = M.cluster_obj(name).get("status", {}).get("phase")
         if phase and (not phases or phases[-1][1] != phase):
             phases.append([round(time.time() - t0, 1), phase])
@@ -455,11 +465,12 @@ def own_auth_pooler(name, cluster, password, grant=False):
            authQuery="SELECT usename, passwd FROM public.own_user_search($1)")
 
 
-def pooler_refusals(name):
-    """Lines of the Pooler's log saying it may not connect to postgres. Counted,
-    not shown."""
+def pooler_refusals(name, db):
+    """Lines of the Pooler's log saying a role may not connect to the database.
+    Counted, not shown."""
     out = M.run(["kubectl", "-n", NS, "logs", "deployment/" + name], quiet=True, check=False).stdout
-    return sum(1 for ln in out.splitlines() if "permission denied for database" in ln and "postgres" in ln)
+    wanted = re.compile(r"permission denied for database \W*%s\b" % db)
+    return sum(1 for ln in out.splitlines() if wanted.search(ln))
 
 
 def backup_and_archive(res_key, clusters, suffix):
@@ -537,9 +548,18 @@ def access(res, plant, save):
     pooler("new-pooler", "new")
     own_auth_pooler("new-own", "new", auth, grant=plant == "granted")
     new = {"app_builtin": login("new", "new-pooler", "app", "app", new_app, 12),
-           "outsider_builtin": login("new", "new-pooler", "outsider", "app", outsider, 3),
-           "app_own_auth": login("new", "new-own", "app", "app", new_app, 6),
-           "own_auth_log_refusals": pooler_refusals("new-own")}
+           "outsider_direct": login("new", "new-rw", "outsider", "app", outsider)}
+    # The role with no grant, through the built-in Pooler: first with a client
+    # ready to wait, to see what it is told and when, then as before.
+    t0 = time.time()
+    first = login("new", "new-pooler", "outsider", "app", outsider, patience=180)
+    first["seconds"] = round(time.time() - t0, 1)
+    M.log("a role with no grant, through the built-in Pooler: %s" % first)
+    new["outsider_first_attempt"] = first
+    new["outsider_builtin"] = login("new", "new-pooler", "outsider", "app", outsider, 3)
+    new["outsider_log_refusals"] = pooler_refusals("new-pooler", "app")
+    new["app_own_auth"] = login("new", "new-own", "app", "app", new_app, 6)
+    new["own_auth_log_refusals"] = pooler_refusals("new-own", "postgres")
     new["builtin_role_may_connect_postgres"] = M.psql(
         "new", "select has_database_privilege('cnpg_pooler_pgbouncer', 'postgres', 'CONNECT');\n") == "t"
     new["own_role_may_connect_postgres"] = M.psql(
