@@ -67,3 +67,4 @@ The [upgrade notes](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.31.
 - One kind node, three instances, a few thousand rows, five writes a second per client. A shutdown's checkpoint and WAL replay grow with data and write rate: the seconds here are small-database figures, not a forecast.
 - Only 1.30.2 to 1.31.0. Nothing older was tried.
 - Not tried: a node drain, a cluster of one instance, a Pooler in front, `CLUSTERS_ROLLOUT_DELAY` and `INSTANCES_ROLLOUT_DELAY`, promoting the supervised cluster to finish its upgrade, synchronous replication off, a volume snapshot backup.
+- A primary that dies, a restore, the ServiceAccount token, the Pooler and the monolith import are looked at apart from this, [with the two versions side by side](cloudnative-pg-1.30-beside-1.31.md).
