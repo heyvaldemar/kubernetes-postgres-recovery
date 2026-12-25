@@ -1,0 +1,39 @@
+# Who may reach the store. Its S3 port asks for a key; its master, filer and
+# volume server ask for nothing, so they are open to one Pod only, the job that
+# creates the bucket. Everything else is denied, from every namespace. The
+# kubelet's probes and a `kubectl exec` into the store do not pass through this.
+#
+# A policy is only as good as the cluster's network plugin: one that does not
+# enforce NetworkPolicy accepts this file and ignores it. The drill asks the
+# closed ports, so it says which of the two it is.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: seaweedfs
+  namespace: object-store
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: seaweedfs
+  policyTypes: [Ingress]
+  ingress:
+    # S3: the database's instances with their backup sidecar, a restore's
+    # Pods, and the plugin.
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: database}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: cnpg-system}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: plugin-barman-cloud}
+      ports:
+        - {protocol: TCP, port: 8333}
+    # Master and filer, HTTP and gRPC: the bucket job alone.
+    - from:
+        - podSelector:
+            matchLabels: {batch.kubernetes.io/job-name: create-backups-bucket}
+      ports:
+        - {protocol: TCP, port: 9333}
+        - {protocol: TCP, port: 19333}
+        - {protocol: TCP, port: 8888}
+        - {protocol: TCP, port: 18888}

@@ -32,10 +32,11 @@ Every line is a check in [`tests/e2e/run.sh`](tests/e2e/run.sh) on a fresh clust
 | The database can be put back to a second before a mistake | 100 rows, a target time, row 101, then `DROP TABLE`. A new cluster restored from the bucket to the target has the 100 rows, not row 101, and the table |
 | The bucket alone is enough | the cluster and its volumes are deleted; a cluster restored from the base backup and the archived WAL has the rows written before the loss |
 | Archiving has a bound | with no forced WAL switch, `archive_timeout` ships the last write to the bucket within 90 seconds |
-| The database's S3 key is not an administrator of the store | with the key the database holds, a client lists, writes and deletes in the `backups` bucket and is refused a new bucket (`AccessDenied`). This is the S3 API only: the store's other ports are open inside the cluster ([threat model](docs/threat-model.md#residual-risks)) |
+| The database's S3 key is not an administrator of the store | with the key the database holds, a client lists, writes and deletes in the `backups` bucket and is refused a new bucket (`AccessDenied`). The store's other ports ask for no key, so the network closes them (next row) |
+| The store has no other way in | with no key, a Pod in the database's namespace reaches the store's S3 port and no other (master, filer and volume server closed), and a Pod in another namespace reaches none ([threat model](docs/threat-model.md#residual-risks) for what a NetworkPolicy does not stop) |
 | Backups are taken and land where they should | a base backup completes, continuous archiving reports success, and the bucket holds base backups and WAL for the cluster |
 | Ready does not mean backed up, and the drill can tell | a cluster created again under the lost one's name serves queries and reports Ready, while the plugin refuses to archive over the old path (`Expected empty archive`); the run requires all three |
-| Every static check can fail | 11 planted violations, each caught: an image by tag, a misspelled field, one instance, no synchronous standby, commits acknowledged with no standby, no archive bound, no WAL archiver, no retention window, a restore that writes into the backups it reads, a namespace without Pod Security restricted |
+| Every static check can fail | 13 planted violations, each caught: an image by tag, a misspelled field, one instance, no synchronous standby, commits acknowledged with no standby, no archive bound, no WAL archiver, no retention window, a restore that writes into the backups it reads, a namespace without Pod Security restricted, the store's filer opened to the database, its S3 port opened to every namespace |
 
 ## What the drill measured
 
@@ -87,7 +88,7 @@ flowchart LR
 
 - **The operator and the plugin** ([`scripts/install.sh`](scripts/install.sh), [`values/`](values/)): CloudNativePG 1.31.0 and its Barman Cloud plugin 0.16.0 from their charts, cert-manager 1.22.0 for the plugin's certificates. Every image by digest.
 - **The database** ([`manifests/database/`](manifests/database/)): PostgreSQL 18.6, three instances, one synchronous standby required, WAL archived through the plugin's sidecar with a one-minute ceiling, a base backup daily and one at creation, a 7-day recovery window. Pod Security `restricted`.
-- **The bucket** ([`manifests/object-store/`](manifests/object-store/)): SeaweedFS's S3 API, with keys generated at install, kept only in the cluster, and good for the `backups` bucket alone.
+- **The bucket** ([`manifests/object-store/`](manifests/object-store/)): SeaweedFS's S3 API, with keys generated at install, kept only in the cluster, and good for the `backups` bucket alone. A [NetworkPolicy](manifests/object-store/networkpolicy.yaml) leaves that port to the database and the plugin, and closes the rest.
 - **Restores** ([`manifests/recovery/`](manifests/recovery/)): a new cluster next to the old one, from the bucket, to a time or to the end. It reads the source's backups and cannot write into them.
 
 ## Quickstart

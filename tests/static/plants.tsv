@@ -10,3 +10,5 @@
 "manifests/database/objectstore.yaml"	"  retentionPolicy: \"7d\"\n"	""	"database"	"no retention window"
 "manifests/recovery/point-in-time.yaml"	"  externalClusters:\n"	"  plugins:\n    - name: barman-cloud.cloudnative-pg.io\n      isWALArchiver: true\n      parameters:\n        barmanObjectName: backups\n  externalClusters:\n"	"database"	"a restore that archives into the backups it reads"
 "manifests/namespaces.yaml"	"  name: database\n  labels:\n    pod-security.kubernetes.io/enforce: restricted\n"	"  name: database\n  labels:\n    pod-security.kubernetes.io/enforce: privileged\n"	"database"	"the database namespace without Pod Security restricted"
+"manifests/object-store/networkpolicy.yaml"	"        - {protocol: TCP, port: 8333}\n"	"        - {protocol: TCP, port: 8333}\n        - {protocol: TCP, port: 8888}\n"	"database"	"the filer, which asks for no key, opened to the database"
+"manifests/object-store/networkpolicy.yaml"	"        - namespaceSelector:\n            matchLabels: {kubernetes.io/metadata.name: database}\n"	"        - namespaceSelector: {}\n"	"database"	"the S3 port opened to every namespace"

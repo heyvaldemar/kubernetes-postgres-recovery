@@ -10,7 +10,8 @@
 #                standby that holds writes rather than lose them, WAL
 #                archiving with a bound on its delay, a retention window, a
 #                daily backup, restores that cannot write into the source's
-#                backups, and Pod Security restricted where the data lives
+#                backups, Pod Security restricted where the data lives, and
+#                the store's keyless ports closed by NetworkPolicy
 #
 # With no arguments every check runs. Exit status is the number that failed.
 # Tools: helm, kubeconform, python3 with PyYAML (scripts/install-tools.sh).
@@ -135,9 +136,34 @@ for ns in load("manifests/namespaces.yaml"):
     if labels.get("pod-security.kubernetes.io/enforce") != "restricted":
         bad.append(f"namespace {ns['metadata']['name']} does not enforce Pod Security restricted")
 
+# The store's master, filer and volume server ask for no key. NetworkPolicies
+# add up, so every rule of every one in object-store is read.
+def namespace(name):
+    return {"matchLabels": {"kubernetes.io/metadata.name": name}}
+
+job = {"podSelector": {"matchLabels": {"batch.kubernetes.io/job-name": "create-backups-bucket"}}}
+s3_sources = [job, {"namespaceSelector": namespace("database")},
+              {"namespaceSelector": namespace("cnpg-system"),
+               "podSelector": {"matchLabels": {"app.kubernetes.io/name": "plugin-barman-cloud"}}}]
+policies = [d for f in sorted(glob.glob("manifests/object-store/*.yaml")) for d in load(f) if d.get("kind") == "NetworkPolicy"]
+if not any(p["spec"].get("podSelector") == {"matchLabels": {"app.kubernetes.io/name": "seaweedfs"}}
+           and "Ingress" in p["spec"].get("policyTypes", []) for p in policies):
+    bad.append("no NetworkPolicy denies the store's ports by default: its master and filer answer anyone, with no key")
+for policy in policies:
+    for rule in policy["spec"].get("ingress") or []:
+        ports, sources = rule.get("ports") or [], rule.get("from") or []
+        if not ports or not sources:
+            bad.append("a NetworkPolicy rule in object-store names no port or no source, so it opens all of them")
+            continue
+        s3_only = all(p.get("port") == 8333 and "endPort" not in p for p in ports)
+        allowed = s3_sources if s3_only else [job]
+        if any(source not in allowed for source in sources):
+            bad.append("a NetworkPolicy opens the S3 port beyond the database and the plugin" if s3_only
+                       else "a NetworkPolicy opens a port that asks for no key to more than the bucket job")
+
 for b in bad:
     print("database: " + b)
-print("three instances, a synchronous standby, bounded archiving, restores that cannot write back" if not bad else f"{len(bad)} problem(s)")
+print("three instances, a synchronous standby, bounded archiving, restores that cannot write back, no keyless door to the store" if not bad else f"{len(bad)} problem(s)")
 sys.exit(1 if bad else 0)
 PY
 }
