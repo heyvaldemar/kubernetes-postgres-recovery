@@ -31,7 +31,8 @@ Every line is a check in [`tests/e2e/run.sh`](tests/e2e/run.sh) on a fresh clust
 | A commit the client was told about survives the loss of the primary | a client inserts a row every 200 ms through the read-write service; the primary pod is force-deleted; every row the client saw committed is on the new primary |
 | The database can be put back to a second before a mistake | 100 rows, a target time, row 101, then `DROP TABLE`. A new cluster restored from the bucket to the target has the 100 rows, not row 101, and the table |
 | The bucket alone is enough | the cluster and its volumes are deleted; a cluster restored from the base backup and the archived WAL has the rows written before the loss |
-| Archiving has a bound | with no forced WAL switch, `archive_timeout` ships the last write to the bucket within a minute |
+| Archiving has a bound | with no forced WAL switch, `archive_timeout` ships the last write to the bucket within 90 seconds |
+| The database's S3 key is not an administrator of the store | with the key the database holds, a client lists, writes and deletes in the `backups` bucket and is refused a new bucket (`AccessDenied`). This is the S3 API only: the store's other ports are open inside the cluster ([threat model](docs/threat-model.md#residual-risks)) |
 | Backups are taken and land where they should | a base backup completes, continuous archiving reports success, and the bucket holds base backups and WAL for the cluster |
 | Ready does not mean backed up, and the drill can tell | a cluster created again under the lost one's name serves queries and reports Ready, while the plugin refuses to archive over the old path (`Expected empty archive`); the run requires all three |
 | Every static check can fail | 11 planted violations, each caught: an image by tag, a misspelled field, one instance, no synchronous standby, commits acknowledged with no standby, no archive bound, no WAL archiver, no retention window, a restore that writes into the backups it reads, a namespace without Pod Security restricted |
@@ -60,9 +61,17 @@ The restore times are the floor of a restore, not a figure for a large database:
 |---|---|---|---|
 | The primary instance | none of what was acknowledged | the failover gap above | a synchronous standby (`ANY 1`) confirms each commit; the operator promotes it |
 | A table, to a mistake | nothing before the chosen second, inside a 7-day window | the point-in-time restore above, while the damaged cluster keeps serving | base backups and archived WAL in the bucket |
-| The whole cluster | at most the last minute of writes | the restore from the bucket above | `archive_timeout: 60s`, and a bucket outside the cluster |
+| The whole cluster | at most the last 90 seconds of writes | the restore from the bucket above | `archive_timeout: 60s`, and a bucket outside the PostgreSQL cluster (here still in the same kind cluster) |
 
 The trade behind the first row is write latency: a commit waits for one standby's confirmation, and with `dataDurability: required` it waits rather than proceed when no standby can confirm. That is a choice a team makes knowingly; [ADR 2](docs/decisions/0002-synchronous-standby-required.md) explains it.
+
+## Upgrading the operator, 1.30 to 1.31
+
+Measured [apart from the drill](docs/operator-upgrade-1.31.md), on clusters made before the upgrade:
+
+- Upgrading the operator replaces every instance of a cluster with default settings, unasked.
+- One session held open turns a stop of about 16 seconds in new-connection writes into one of about 197: clusters made on 1.30 keep `smartShutdownTimeout: 180`. A switchover, or setting it to 0 beforehand, avoids the wait.
+- Databases that existed stay open to `PUBLIC`; only what 1.31 creates is closed.
 
 ## How it works
 
@@ -78,7 +87,7 @@ flowchart LR
 
 - **The operator and the plugin** ([`scripts/install.sh`](scripts/install.sh), [`values/`](values/)): CloudNativePG 1.31.0 and its Barman Cloud plugin 0.16.0 from their charts, cert-manager 1.22.0 for the plugin's certificates. Every image by digest.
 - **The database** ([`manifests/database/`](manifests/database/)): PostgreSQL 18.6, three instances, one synchronous standby required, WAL archived through the plugin's sidecar with a one-minute ceiling, a base backup daily and one at creation, a 7-day recovery window. Pod Security `restricted`.
-- **The bucket** ([`manifests/object-store/`](manifests/object-store/)): SeaweedFS's S3 API, with keys generated at install and kept only in the cluster.
+- **The bucket** ([`manifests/object-store/`](manifests/object-store/)): SeaweedFS's S3 API, with keys generated at install, kept only in the cluster, and good for the `backups` bucket alone.
 - **Restores** ([`manifests/recovery/`](manifests/recovery/)): a new cluster next to the old one, from the bucket, to a time or to the end. It reads the source's backups and cannot write into them.
 
 ## Quickstart
@@ -103,7 +112,7 @@ Nothing in a cloud. On a provider, the bill is three instances and their volumes
 
 ## What it does not do
 
-The [threat model](docs/threat-model.md) lists every threat with its control and check, and what is not covered: the three instances share one kind node, so there is no zone to lose; the bucket lives in the same cluster and its keys can delete, where a real setup puts it in another account with object lock; there is no alert on a failed archive yet, only the daily drill; major version upgrades are not exercised.
+The [threat model](docs/threat-model.md) lists every threat with its control and check, and what is not covered: the three instances share one kind node, so there is no zone to lose; the bucket lives in the same cluster and its keys can delete, where a real setup puts it in another account with object lock; there is no alert on a failed archive yet, only the daily drill; major version upgrades are not exercised, and an operator upgrade is [measured apart](docs/operator-upgrade-1.31.md), not part of the drill.
 
 ## Repository
 
@@ -113,6 +122,7 @@ values/               chart values: every image by digest
 scripts/              install, validate, CRD schemas, pinned tools
 manifests/            namespaces, the bucket, the database, restore templates
 tests/e2e/run.sh      the drill
+tests/upgrade/        what an operator upgrade does to clusters that exist
 tests/static/         planted violations for every static check
 docs/                 decisions, runbooks, threat model
 ```

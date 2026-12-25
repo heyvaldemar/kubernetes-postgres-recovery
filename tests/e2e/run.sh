@@ -4,7 +4,8 @@
 #   0. the operator refuses a malformed restore at apply (tests/e2e/plants),
 #      and admits the well-formed control
 #   1. the cluster: three instances, and a standby confirming every commit
-#   2. backups: WAL archiving works, and a base backup is in the bucket
+#   2. backups: WAL archiving works, a base backup is in the bucket, and the
+#      database's S3 key cannot create a bucket
 #   3. point in time: rows, a target time, a row after it, then DROP TABLE.
 #      A cluster restored from the bucket to the target has every row before
 #      it, none after, and the table
@@ -12,7 +13,8 @@
 #      standby takes over, and every write the client was told committed is
 #      on it
 #   5. disaster: the cluster and its volumes are deleted. A cluster restored
-#      from the bucket alone has what archive_timeout guarantees
+#      from the bucket alone has what archive_timeout guarantees, and prints
+#      what it says about its own archiving
 #   6. Ready is not backed up: a cluster created again under the old name
 #      reports Ready, and refuses to archive over the old backups
 #
@@ -29,16 +31,23 @@ NS=database
 failed=0
 results=()
 measured=()
+notes=()
 pass() { results+=("PASS  $1"); printf '  ok    %s\n' "$1"; }
 fail() { results+=("FAIL  $1"); printf '  FAIL  %s\n' "$1"; failed=1; }
 step() { printf '\n== %s\n' "$*"; }
 measure() { measured+=("$1"); printf '  ..    %s\n' "$1"; }
+# A line for whoever reads the run: not a check, and not a number for a badge.
+note() { notes+=("$1"); printf '  ..    %s\n' "$1"; }
 
 k() { kubectl -n "$NS" "$@"; }
 primary() { k get cluster "${1:-pg}" -o jsonpath='{.status.currentPrimary}'; }
 # sql <pod> <statement>: run as postgres over the pod's local socket, in app.
 sql() { k exec "$1" -c postgres -- psql -d app -v ON_ERROR_STOP=1 -qtAc "$2" 2>&1; }
 cond() { k get cluster "$1" -o jsonpath="{.status.conditions[?(@.type==\"$2\")].status}"; }
+# said <cluster> <type>: a condition in its own words, on one line.
+said() {
+  k get cluster "$1" -o jsonpath="{range .status.conditions[?(@.type==\"$2\")]}{.status}, {.reason}, {.message}{end}" | tr '\n' ' '
+}
 
 # Waits until the WAL holding everything committed so far is in the bucket:
 # switch to a new segment, then watch the archiver pass the old one.
@@ -113,6 +122,71 @@ if grep -qx base <<<"$listing" && grep -qx wals <<<"$listing"; then
 else
   fail "the bucket's pg/ holds: $(tr '\n' ' ' <<<"$listing")"
 fi
+
+# The key the database holds is for its backups: it reads, writes and deletes
+# in that bucket (retention deletes in bulk, so that is what is tried), and it
+# is not an administrator of the store: asked for a bucket of its own, it is
+# refused. Asked from a Pod with the sidecar's image, which has the S3 client
+# barman uses.
+SIDECAR="$(k get pod "$(primary)" -o jsonpath='{.spec.initContainers[?(@.name=="plugin-barman-cloud")].image}')"
+ENDPOINT="$(k get objectstores.barmancloud.cnpg.io backups -o jsonpath='{.spec.configuration.endpointURL}')"
+k apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: s3-rights
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 26
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: s3
+      image: $SIDECAR
+      env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: backup-s3, key: ACCESS_KEY_ID}}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: backup-s3, key: ACCESS_SECRET_KEY}}
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+      command: [/venv/bin/python3, -c]
+      args:
+        - |
+          import boto3, botocore
+          s3 = boto3.client("s3", endpoint_url="$ENDPOINT")
+          print("listed", s3.list_objects_v2(Bucket="backups", Prefix="pg/", MaxKeys=1).get("KeyCount", 0))
+          s3.put_object(Bucket="backups", Key="rights-check/probe", Body=b"probe")
+          gone = s3.delete_objects(Bucket="backups", Delete={"Objects": [{"Key": "rights-check/probe"}]})
+          print("deleted", len(gone.get("Deleted", [])), "errors", len(gone.get("Errors", [])))
+          try:
+              s3.create_bucket(Bucket="not-the-databases")
+              print("create allowed")
+          except botocore.exceptions.ClientError as error:
+              print("create refused", error.response["Error"]["Code"])
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 256Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+EOF
+for _ in $(seq 1 90); do
+  phase="$(k get pod s3-rights -o jsonpath='{.status.phase}')"
+  [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break
+  sleep 2
+done
+rights="$(k logs s3-rights 2>&1)"
+if grep -qx 'listed 1' <<<"$rights" && grep -qx 'deleted 1 errors 0' <<<"$rights" \
+  && grep -qx 'create refused AccessDenied' <<<"$rights"; then
+  pass "the database's S3 key lists, writes and deletes in its bucket and is refused a new one (AccessDenied)"
+else
+  fail "the database's S3 key, expected to work in its bucket and be refused a new one, got: $(tail -4 <<<"$rights" | tr '\n' ' ')"
+fi
+k delete pod s3-rights --wait=false >/dev/null 2>&1
 
 # --- 3 -------------------------------------------------------------------------
 step "3. point in time"
@@ -277,6 +351,15 @@ if secs="$(restore latest.yaml pg-dr)" && [ -n "$secs" ]; then
   got="$(sql "$R" "select count(*) from survivors")"
   [ "$got" = 50 ] && pass "the restored cluster has the 50 rows written before the loss" \
     || fail "the restored cluster has '$got' of the 50 rows"
+  # A restore declares no archiver, so that it cannot write into the backups it
+  # reads. Printed: what the restored cluster says about archiving all the same.
+  archiving=""
+  for _ in $(seq 1 15); do
+    archiving="$(said pg-dr ContinuousArchiving)"
+    [ -n "$archiving" ] && break
+    sleep 2
+  done
+  note "pg-dr, restored with no archiver, has ContinuousArchiving = ${archiving:-nothing}"
 else
   fail "the restore from the bucket did not become ready: $(k get cluster pg-dr -o jsonpath='{.status.phase}' 2>&1)"
 fi
@@ -294,12 +377,13 @@ for _ in $(seq 1 45); do
   [ "$state" = False ] && break
   sleep 4
 done
-msg="$(k get cluster pg -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].message}')"
+archiving="$(said pg ContinuousArchiving)"
+note "pg over the old path has ContinuousArchiving = ${archiving:-nothing}"
 expected="$(k logs pg-1 -c plugin-barman-cloud --tail=400 2>/dev/null | grep -c 'Expected empty archive')"
 if [ "$(cond pg Ready)" = True ] && [ "$state" = False ] && [ "$expected" -gt 0 ]; then
   pass "pg, created again over the old path, is Ready and does not archive: 'Expected empty archive'"
 else
-  fail "a cluster over a used path: Ready '$(cond pg Ready)', archiving '$state' ($msg), refusals logged: $expected"
+  fail "a cluster over a used path: Ready '$(cond pg Ready)', archiving '$state', refusals logged: $expected"
 fi
 
 # A copy the status workflow reads (scripts/status.py), when one is asked for.
@@ -320,8 +404,8 @@ fi
 
 # --- summary -------------------------------------------------------------------
 printf '\n'
-printf '%s\n' "${results[@]}" "" "${measured[@]}"
+printf '%s\n' "${results[@]}" "" "${measured[@]}" "" "${notes[@]:-}"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo "### PostgreSQL recovery drill"; echo; echo '```'; printf '%s\n' "${results[@]}" "" "${measured[@]}"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+  { echo "### PostgreSQL recovery drill"; echo; echo '```'; printf '%s\n' "${results[@]}" "" "${measured[@]}" "" "${notes[@]:-}"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
 fi
 exit "$failed"

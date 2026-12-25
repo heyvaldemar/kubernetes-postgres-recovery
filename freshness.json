@@ -1,3 +1,4 @@
 {
-  "checks": ["charts", "charts_lock", "images", "tools", "ci_images"]
+  "checks": ["charts", "charts_lock", "images", "tools", "ci_images"],
+  "skip_dirs": ["tests/upgrade/"]
 }

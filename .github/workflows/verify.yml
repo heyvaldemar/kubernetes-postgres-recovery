@@ -49,6 +49,9 @@ jobs:
       - name: Each check, shown its planted violation
         run: python3 tests/static/plant_violations.py
 
+      - name: Each claim of the upgrade measurement, shown a result it must fail
+        run: python3 tests/upgrade/judge.py --selftest
+
   freshness:
     name: Pins that fell behind upstream
     # Scheduled and manual only: a new upstream release is not actionable in
