@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- CloudNativePG 1.31.0 (chart 0.30.0), the Barman Cloud plugin 0.16.0 (chart 0.9.0), cert-manager 1.22.0, the rebuilt `postgresql:18.6-minimal-trixie` image, kubectl 1.37.4 and helm 4.3.3, each digest and hash taken from its publisher. Operator 1.31 changes what new clusters get (no `CONNECT` for `PUBLIC` on the databases it creates, `smartShutdownTimeout` 0) and, by its release notes, recreates every instance Pod of a cluster it upgrades; the drill creates its clusters on 1.31, so it exercises none of the upgrade.
 - `scripts/check-freshness.py` is the fleet's one copy of the freshness check, fleet-ops `templates/check-freshness.py`, and what this repository pins is listed in `freshness.json`. A release younger than three days is now a warning that names the moment it becomes a failure: the release-age rule keeps such a version off main anyway, and every upstream release used to turn the check red for three days nobody was allowed to act on. A release whose date cannot be read still fails, and so does a tag that moved to a new digest.
 - The status workflow hands its push credential to git through git's environment, not its command line, which any process on the runner can read.
 - helm v4.3.1 in `tools.lock`, its hashes checked against helm's own checksum files.

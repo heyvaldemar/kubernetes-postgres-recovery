@@ -9,7 +9,7 @@ PostgreSQL on Kubernetes needs something to do what a DBA would: start the prima
 
 ## Decision
 
-CloudNativePG 1.30, which manages the instances directly rather than through a StatefulSet and promotes a standby itself, with backups through its Barman Cloud plugin (0.15). Since CloudNativePG 1.26 object-store backups are a plugin rather than built in; the plugin adds a sidecar to every instance that ships WAL and takes base backups, and an `ObjectStore` resource that holds the bucket, the credentials and the retention window.
+CloudNativePG 1.30, which manages the instances directly rather than through a StatefulSet and promotes a standby itself, with backups through its Barman Cloud plugin (0.15). Since CloudNativePG 1.26 object-store backups are a plugin rather than built in; the plugin adds a sidecar to every instance that ships WAL and takes base backups, and an `ObjectStore` resource that holds the bucket, the credentials and the retention window. Since 25 December 2026 the repository runs CloudNativePG 1.31 and plugin 0.16; the choice is unchanged.
 
 ## Consequences
 
