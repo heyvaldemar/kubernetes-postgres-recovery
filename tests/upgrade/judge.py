@@ -176,10 +176,28 @@ def _(r):
     return kept_managers(r) == [r["versions"]["FROM_VERSION"]], str(kept_managers(r))
 
 
-@check("kept-pods-updated-in-place", ("inplace",),
-       "with in-place updates, instances that are not replaced get the new instance manager", set_kept_manager("1.30.2"))
+def managers_of_kept(r, name):
+    return sorted({str(p["manager"]) for p in pods_after(r, name, "kept")})
+
+
+@check("frozen-updated-in-place", ("inplace",),
+       "with in-place updates, the annotated cluster's instances get the new instance manager",
+       set_kept_manager("1.30.2"))
 def _(r):
-    return kept_managers(r) == [r["versions"]["TO_VERSION"]], str(kept_managers(r))
+    got = managers_of_kept(r, "c-frozen")
+    return got == [r["versions"]["TO_VERSION"]], str(got)
+
+
+def supervised_primary_updated(r):
+    pods_after(r, "c-supervised", "kept")[0]["manager"] = r["versions"]["TO_VERSION"]
+
+
+@check("supervised-primary-not-updated-in-place", ("inplace",),
+       "with in-place updates, the supervised primary that waits keeps the old instance manager",
+       supervised_primary_updated)
+def _(r):
+    got = managers_of_kept(r, "c-supervised")
+    return got == [r["versions"]["FROM_VERSION"]], str(got)
 
 
 @check("held-back-database-open", ("upgrade",),
@@ -190,12 +208,12 @@ def _(r):
     return all(got.values()) and len(got) == 2, "outsider CONNECT: %s" % got
 
 
-@check("inplace-held-back-database-private", ("inplace",),
-       "with in-place updates, the same Database on a held-back cluster is closed to PUBLIC",
+@check("inplace-database-follows-manager", ("inplace",),
+       "with in-place updates, that Database is closed to PUBLIC on the annotated cluster and open on the supervised one",
        put("held_back_database", "c-frozen", True))
 def _(r):
     got = r["held_back_database"]
-    return not any(got.values()) and len(got) == 2, "outsider CONNECT: %s" % got
+    return got == {"c-frozen": False, "c-supervised": True}, "outsider CONNECT: %s" % got
 
 
 @check("old-privileges-unchanged", ALL,"databases that existed keep CONNECT for a role with no grant",
@@ -441,7 +459,8 @@ def good(variant):
             "after": {"primary": pods[0], "smart_shutdown": 180,
                       "phase": "Waiting for user action" if up and name == "c-supervised" else "Cluster in healthy state",
                       "pods": {p: dict(new_pod if p in gone else
-                                       dict(old_pod, manager="1.31.0") if variant == "inplace" else old_pod)
+                                       dict(old_pod, manager="1.31.0")
+                                       if variant == "inplace" and name != "c-supervised" else old_pod)
                                for p in pods}},
             "recreated": list(gone),
             "kept": [p for p in pods if p not in gone],
@@ -461,7 +480,7 @@ def good(variant):
         "operator_image_after": "ghcr.io/x:1.31.0@sha256:b" if up else "ghcr.io/x:1.30.2@sha256:a",
         "old": old,
         "new_database": {"reports": not up},
-        "held_back_database": {"c-supervised": variant != "inplace", "c-frozen": variant != "inplace"},
+        "held_back_database": {"c-supervised": True, "c-frozen": variant != "inplace"},
         "new_cluster": {"privileges": dict(closed if up else open_db), "connect_app": dict(refused if up else yes),
                         "connect_app_after_grant": dict(yes), "snapshot": {"smart_shutdown": 0 if up else 180}},
         "restore": {"privileges": dict(open_db), "connect_app": dict(yes)},
