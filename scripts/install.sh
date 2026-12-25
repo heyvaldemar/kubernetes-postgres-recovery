@@ -32,7 +32,7 @@ if ! kubectl -n object-store get secret object-store-s3 >/dev/null 2>&1; then
   access="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9' | cut -c1-20)"
   secret="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-40)"
   [ "${#access}" -eq 20 ] && [ "${#secret}" -eq 40 ] || { echo "could not generate S3 keys" >&2; exit 1; }
-  printf '{"identities":[{"name":"database","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$access" "$secret" |
+  printf '{"identities":[{"name":"database","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read:backups","Write:backups","List:backups","Tagging:backups"]}]}' "$access" "$secret" |
     kubectl -n object-store create secret generic object-store-s3 --from-file=s3.json=/dev/stdin >/dev/null
   # The keys reach kubectl on stdin: no file, no argv, and printf rather than a
   # here-string, which would append a newline to the value.

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- The drill checks that the database's S3 key works only in its bucket: it lists, writes and deletes in `backups` and is refused a new bucket. It also prints what a restored cluster, and one created again over a used path, say about their own archiving.
 - `AGENTS.md` (and a `CLAUDE.md` that imports it): the rules an AI agent working on this repository is held to: claims only as checks in the drill or the static checks, a check trusted only after it has failed, risky changes proved on a branch, where each pin lives, measured numbers only from named runs, how a release is cut and verified, and no backup called good until a restore from it has been read back.
 - A weekly check of every pin against upstream: `scripts/check-freshness.py`, run by the verify workflow on its schedule and by hand. It compares the charts the scripts install with their repository's index, every image pinned by digest with what its tag resolves to now, the tools in `tools.lock` with their newest releases, and the CI images. Dependabot here watched the workflows' actions and nothing else, so a chart, an image or a tool could fall behind without a sound. Its first run found helm one patch behind.
 - Live status: every e2e run uploads its checks and measurements (`E2E_RESULTS`), and `.github/workflows/status.yml` rewrites the `status` branch after each run with the last 30 days on main: green days, the streak, the latest checks (`scripts/status.py`). The README's second row of badges reads it.
@@ -18,11 +19,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
+- **The database's S3 key is limited to the `backups` bucket and is no longer an administrator of the store.** `scripts/install.sh` gave it `Admin`, so a compromised database pod could have created or removed buckets. A cluster installed earlier keeps its old key: delete the secrets `object-store/object-store-s3` and `database/backup-s3`, run `scripts/install.sh` again and restart SeaweedFS.
 - **A run by hand never replaces a signature a release already carries.** `.github/workflows/release-assets.yml`, started by hand, now refuses a release that already has its signature, or one it cannot read. Replacing the files would have made the signature name `main` instead of the tag, and a check pinned to the tag's identity would then refuse the release. To replace them on purpose, delete the three files first.
 - **A release is verified for its exact signer** (69cbbd8). `.github/workflows/release-assets.yml` checks the signature against this repository's `release-assets.yml` on the ref the run ran on; before, any workflow of the repository on any branch passed. A changed archive must now be refused in the tool's own words, so Sigstore out of reach or a missing tool fails the job instead of passing it. A run started by hand runs only from `main`.
 
 ### Fixed
 
+- **A True `ContinuousArchiving` is not proof of archiving.** A restored cluster, which has no archiver, reports it. The disaster recovery runbook now checks that the new cluster's WAL reaches the bucket, and ADR 4 and `AGENTS.md` say so.
+- The documents promised the last write's WAL in the bucket within a minute, while the drill allows 90 seconds. Both now say 90 seconds, and "a bucket outside the cluster" now says which cluster: outside the PostgreSQL cluster, still inside the same kind cluster.
 - **The freshness check judges a Terraform provider against its newest stable release.** `scripts/check-freshness.py`, the fleet's one copy, took the registry's last published version, pre-releases included, so coder/coder 2.20.1-pre0 read as newer than a pin on 2.20.0. It now takes the newest stable version the registry lists.
 
 ## [1.0.0] - 2026-10-14

@@ -16,6 +16,7 @@ The restore templates in `manifests/recovery/` read the source's backups through
 - A point-in-time restore can run next to the damaged cluster, which keeps serving, with no risk to its backups.
 - After a disaster recovery there is a step to remember: enable archiving on the new cluster, under a name the bucket has not seen. The runbook has it.
 - Anything that watches the database has to watch `ContinuousArchiving`, not Ready. A cluster can serve every query and back up nothing.
+- `ContinuousArchiving` True is necessary and not enough. A restored cluster, which has no archiver at all, reports True with "Continuous archiving is working" (the drill's step 5 prints it, CloudNativePG 1.30.1). Watch also that the cluster has the archiver and that its WAL arrives in the bucket.
 
 ## Alternatives
 

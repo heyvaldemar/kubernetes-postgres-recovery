@@ -12,13 +12,14 @@ The rows in the database, and the ability to get them back: to a moment before a
 |---|---|---|
 | The primary dies with commits only it has | a synchronous standby (`ANY 1`) confirms every commit; `dataDurability: required` holds writes rather than acknowledge them alone | e2e 4: primary force-deleted under writes; every acknowledged write on the new primary. Static: `number >= 1`, `required` |
 | A mistake in the data (DROP, DELETE without WHERE) | base backups and WAL in the bucket, 7-day recovery window | e2e 3: a restore to a second before a DROP has every row before it and none after |
-| The cluster and its volumes are lost | the bucket outside the cluster; `archive_timeout: 60s` | e2e 5: cluster and volumes deleted, restore from the bucket alone; the last write's WAL archived within a minute with no forced switch |
+| The cluster and its volumes are lost | the bucket outside the PostgreSQL cluster (in this repository still in the same kind cluster); `archive_timeout: 60s` | e2e 5: cluster and volumes deleted, restore from the bucket alone; the last write's WAL archived within 90 seconds with no forced switch |
 | Backups stop and nobody notices | `ContinuousArchiving` condition; the daily drill | e2e 2 and 6: archiving reported working; a cluster that is Ready and does not archive is detected |
 | A restore writes over the backups it reads | restore templates have no archiver; the plugin refuses a used path | static: a restore template with `plugins` fails; e2e 6: the refusal is observed |
 | A malformed restore starts and runs to the wrong point | the operator's admission webhook | e2e 0: four malformed restore manifests refused or admitted as expected, one well-formed control admitted |
 | An image changes under its tag | every image by digest, in manifests and in the rendered charts | static `images`, with planted tags |
 | A pod gets more than it needs | Pod Security `restricted` on the database and the bucket | static: both namespaces enforce it; the cluster runs under it in every e2e run |
 | Backup credentials in Git | generated at install, kept only in the cluster | `scripts/install.sh`; nothing in the repository |
+| The database's key used for more than its backups | the S3 identity has rights on the `backups` bucket only, and no `Admin` | e2e 2: the key lists, writes and deletes in its bucket and is refused a new one |
 
 ## Findings from the build
 

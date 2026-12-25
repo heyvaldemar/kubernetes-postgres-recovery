@@ -66,7 +66,7 @@ Plain and specific. No em dashes, no marketing words, no claim the evidence does
 - Print a secret or credential, put one in a file or a log, or pass one as a command-line argument. The S3 keys are made by `scripts/install.sh`, reach `kubectl` on stdin and live only in the cluster; CloudNativePG makes the database's passwords there. Do not read them back out of their Secrets.
 - Turn off or weaken a check, a test or a gate to get a run green, or the settings they guard: three instances, `dataDurability: required`, `archive_timeout`, the retention window.
 - Touch anything outside this repository's own CI to test a change: no cloud resources, no outside services, no real bucket. SeaweedFS inside kind is the bucket.
-- Call a backup good until a restore from it has been read back, or call a cluster backed up because it is Ready: only `ContinuousArchiving` True says it archives (ADR 4).
+- Call a backup good until a restore from it has been read back, or call a cluster backed up because it is Ready or because `ContinuousArchiving` is True: a cluster with no archiver reports True too (ADR 4). It archives when it has the archiver and its WAL arrives in the bucket.
 - Give a restore template in `manifests/recovery/` an archiver. A restore never writes into the backups it reads.
 - Claim a failover or restore time changed from a handful of runs, or present the restore times as a figure for a large database: they are a 1 GiB volume and a few hundred rows.
 - Edit the `status` branch by hand, or `docs/demo/drill.cast` beyond cutting waits.
