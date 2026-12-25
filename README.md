@@ -76,7 +76,7 @@ flowchart LR
   b -->|recovery to a time, or to the end| r[(restored cluster)]
 ```
 
-- **The operator and the plugin** ([`scripts/install.sh`](scripts/install.sh), [`values/`](values/)): CloudNativePG 1.30.1 and its Barman Cloud plugin 0.15.1 from their charts, cert-manager 1.21.2 for the plugin's certificates. Every image by digest.
+- **The operator and the plugin** ([`scripts/install.sh`](scripts/install.sh), [`values/`](values/)): CloudNativePG 1.31.0 and its Barman Cloud plugin 0.16.0 from their charts, cert-manager 1.22.0 for the plugin's certificates. Every image by digest.
 - **The database** ([`manifests/database/`](manifests/database/)): PostgreSQL 18.6, three instances, one synchronous standby required, WAL archived through the plugin's sidecar with a one-minute ceiling, a base backup daily and one at creation, a 7-day recovery window. Pod Security `restricted`.
 - **The bucket** ([`manifests/object-store/`](manifests/object-store/)): SeaweedFS's S3 API, with keys generated at install and kept only in the cluster.
 - **Restores** ([`manifests/recovery/`](manifests/recovery/)): a new cluster next to the old one, from the bucket, to a time or to the end. It reads the source's backups and cannot write into them.

@@ -5,9 +5,9 @@
 # digest in values/*.yaml. Safe to run again.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CERT_MANAGER_CHART=v1.21.2
-CNPG_CHART=0.29.1
-BARMAN_PLUGIN_CHART=0.8.1
+CERT_MANAGER_CHART=v1.22.0
+CNPG_CHART=0.30.0
+BARMAN_PLUGIN_CHART=0.9.0
 say() { printf '\n== %s\n' "$*"; }
 
 say "cert-manager $CERT_MANAGER_CHART"
