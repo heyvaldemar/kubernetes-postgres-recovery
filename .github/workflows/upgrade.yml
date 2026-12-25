@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "tests/upgrade/**"
+      - "!tests/upgrade/beside*"
       - ".github/workflows/upgrade.yml"
   workflow_dispatch:
 

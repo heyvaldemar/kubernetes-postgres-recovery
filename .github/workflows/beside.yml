@@ -1,0 +1,123 @@
+name: 1.30 beside 1.31
+
+# A dead primary, a restore, the ServiceAccount token, the Pooler and a
+# monolith import on CloudNativePG 1.30 and 1.31 (tests/upgrade/beside.py,
+# docs/cloudnative-pg-1.30-beside-1.31.md). The versions are fixed, so it runs
+# when the measurement changes and on request.
+#
+# This log is public. The import scenario reads logs that hold password
+# verifiers on the affected version: it counts them in memory, and no step here
+# prints a log of the operator or of a database Pod.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "tests/upgrade/beside*"
+      - "tests/upgrade/measure.py"
+      - "tests/upgrade/versions.env"
+      - ".github/workflows/beside.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beside-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: ${{ matrix.leg.scenario }} ${{ matrix.leg.version }}, ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - {scenario: failover, version: "1.30.2"}
+          - {scenario: failover, version: "1.31.0"}
+          - {scenario: restore, version: "1.30.2"}
+          - {scenario: restore, version: "1.31.0"}
+          - {scenario: access, version: "1.31.0"}
+          - {scenario: import, version: "1.30.2"}
+          - {scenario: import, version: "1.30.3"}
+          - {scenario: import, version: "1.31.0"}
+        run: [1, 2, 3]
+        # Sabotaged on purpose: each passes only if the claim it aims at fails.
+        include:
+          - {leg: {scenario: failover, version: "1.31.0"}, run: planted, plant: long-grace}
+          - {leg: {scenario: restore, version: "1.31.0"}, run: planted, plant: late-target}
+          - {leg: {scenario: access, version: "1.31.0"}, run: planted, plant: granted}
+          - {leg: {scenario: import, version: "1.30.2"}, run: planted, plant: no-roles}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned tools
+        run: ./scripts/install-tools.sh >> "$GITHUB_PATH"
+
+      - name: Create the kind cluster
+        run: kind create cluster --config kind/cluster.yaml --wait 120s
+
+      - name: Install cert-manager and the bucket, no operator yet
+        if: matrix.leg.scenario != 'import'
+        run: SKIP_CNPG=1 ./scripts/install.sh
+
+      - name: Create the namespaces
+        if: matrix.leg.scenario == 'import'
+        run: kubectl apply -f manifests/namespaces.yaml
+
+      - name: Measure
+        env:
+          SCENARIO: ${{ matrix.leg.scenario }}
+          VERSION: ${{ matrix.leg.version }}
+          PLANT: ${{ matrix.plant }}
+          OUT: ${{ runner.temp }}/beside-${{ matrix.leg.scenario }}-${{ matrix.leg.version }}-${{ matrix.run }}.json
+        run: ./tests/upgrade/beside.py --scenario "$SCENARIO" --version "$VERSION" --plant "$PLANT" --out "$OUT"
+
+      - name: Judge
+        env:
+          OUT: ${{ runner.temp }}/beside-${{ matrix.leg.scenario }}-${{ matrix.leg.version }}-${{ matrix.run }}.json
+        run: ./tests/upgrade/beside_judge.py "$OUT"
+
+      - name: Keep the record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beside-${{ matrix.leg.scenario }}-${{ matrix.leg.version }}-${{ matrix.run }}
+          path: ${{ runner.temp }}/beside-${{ matrix.leg.scenario }}-${{ matrix.leg.version }}-${{ matrix.run }}.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      # States and events only. No logs: see the note at the top.
+      - name: What the cluster looked like
+        if: failure()
+        run: |
+          kubectl -n database get clusters.postgresql.cnpg.io,poolers.postgresql.cnpg.io,jobs,pods,pvc -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60 || true
+
+  table:
+    name: All runs side by side
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The records of every run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: beside-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/records
+
+      - name: Table
+        env:
+          RECORDS: ${{ runner.temp }}/records
+        run: ./tests/upgrade/beside_judge.py --table "$RECORDS"/*.json | tee -a "$GITHUB_STEP_SUMMARY"
